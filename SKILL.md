@@ -1,6 +1,6 @@
 ---
 name: photo-to-audiobook
-description: 把绘本/图书的照片（HEIC/JPEG）加工成儿童故事逐字稿并生成有声书 MP3 的完整流水线。当用户提供一组书籍或绘本照片、要求提取图中文字、生成逐字稿/连贯故事文本、或调用 MiniMax 语音合成 API 生成朗读 MP3 时使用此技能。典型触发语：「读取照片生成绘本逐字稿」「提取图片里的文字」「把这些照片做成有声书」「调用 MiniMax T2A 生成 mp3」。
+description: 把绘本/图书的照片（HEIC/JPEG）加工成儿童故事逐字稿并生成有声书 MP3 与 LRC 字幕的完整流水线。当用户提供一组书籍或绘本照片、要求提取图中文字、生成逐字稿/连贯故事文本、调用 MiniMax 语音合成 API 生成朗读 MP3，或要求生成/转换字幕（LRC）时使用此技能。典型触发语：「读取照片生成绘本逐字稿」「提取图片里的文字」「把这些照片做成有声书」「调用 MiniMax T2A 生成 mp3」「字幕转成 lrc」。
 agent_created: true
 ---
 
@@ -8,7 +8,7 @@ agent_created: true
 
 ## Overview
 
-将用户拍摄的绘本/图书照片（常见为 iPhone HEIC 格式、平放拍摄导致画面倒置）经过：格式转换 → 旋转正立 → 逐张多模态识别（图中文字 + 画面内容）→ **先提取原文** → 生成完善版逐字稿（原文零改动 + 新增 ≤ 原文 30%，增强故事连贯性与丰满度）→ 插入语气词标签 → **返回用户确认后才上传** → 可选精简版 → 调用 MiniMax T2A 异步 API 合成有声书 MP3 → **内容校验（字幕与文稿逐字比对 + 时长对账）通过后交付**。
+将用户拍摄的绘本/图书照片（常见为 iPhone HEIC 格式、平放拍摄导致画面倒置）经过：格式转换 → 旋转正立 → 逐张多模态识别（图中文字 + 画面内容）→ **先提取原文** → 生成完善版逐字稿（原文零改动 + 新增 ≤ 原文 30%，增强故事连贯性与丰满度）→ 插入语气词标签 → **返回用户确认后才上传** → 可选精简版 → 调用 MiniMax T2A 异步 API 合成有声书 MP3 → **内容校验（字幕与文稿逐字比对 + 时长对账）** → 生成 **LRC 字幕**（默认交付格式）→ 可选 BGM → 交付。
 
 ## Workflow
 
@@ -100,7 +100,14 @@ print(f'原文 {orig} 字，完善版 {full} 字，新增比例 {(full - orig) /
 
 ### Step 8: 生成有声书 MP3（MiniMax T2A 异步 API）
 
-**前置条件：Step 6 已获得用户对完善版内容的确认。** 需要向用户索取 **MiniMax API Key**（平台「账户管理 → 接口密钥」）。API Key 只通过环境变量传入脚本，**绝不写入文件或记忆**。
+**前置条件：Step 6 已获得用户对完善版内容的确认。** 需要向用户索取 **MiniMax API Key**。
+
+用户不知道去哪里申请时，**直接给出控制台地址**：https://platform.minimax.cn/console/keys
+（注册登录后点「创建新密钥」；密钥只显示一次，需立即复制保存）
+
+注意：控制台域名是 `minimax.cn`，与脚本请求的 API 域名 `api.minimaxi.com` 不同，属正常情况，无需向用户解释。
+
+API Key 只通过环境变量传入脚本，**绝不写入文件或记忆**。
 
 推荐参数（儿童绘本场景，需与用户确认）：
 - 模型 `speech-2.8-hd`（唯一支持语气词标签的高清系列）
@@ -129,7 +136,22 @@ python3 <skill目录>/scripts/verify_tts_content.py <输出_字幕.json> <输入
 
 API 详细参数、已知坑（查询接口真实路径等）见 references/minimax_t2a_api.md。
 
-### Step 9:（可选）添加背景音乐
+### Step 9: 生成 LRC 字幕（默认交付格式）
+
+**字幕统一交付 LRC 格式**，除非用户明确要求 SRT 或其他格式。
+
+```bash
+python3 <skill目录>/scripts/convert_to_lrc.py <字幕.json> <输出.lrc> [原文.txt] [标题]
+```
+
+- 第三个参数传上传 TTS 的文本（如 `tts_input.txt`）以启用段落边界切分，**强烈建议传**——不传会少切分、标题可能与首句粘连
+- 输出含 `[ti:]`、`[length:]` 元信息与逐行 `[mm:ss.xx]文本`
+- 语气词标签（如 `(chuckle)`）自动剥除，避免播放器显示
+- 脚本自带自检：时间单调、无空文本条、文本与原文一致；任一不通过退出码为 2，需排查后再交付
+
+**已知坑**：MiniMax 字幕 JSON 只有十几段、粒度很粗，且合成时会吞掉换行导致标题与正文首句粘连（如「樱桃分我一半天气好极了…」）。必须靠原文段落边界还原，不要直接拿 JSON 的段当字幕行。
+
+### Step 10:（可选）添加背景音乐
 
 用 ffmpeg 混音（`brew install ffmpeg` 需预先安装）：
 
@@ -141,10 +163,10 @@ API 详细参数、已知坑（查询接口真实路径等）见 references/mini
 - BGM 素材来源：用户提供的纯音乐（钢琴/八音盒/尤克里里等无人声）；或 incompetech.com 免版权直链（CC-BY，需在发布处署名 Kevin MacLeod），如 `https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wholesome.mp3`（八音盒，适合绘本）
 - 混音后用 afinfo 确认时长与朗读版一致
 
-### Step 10: 交付与安全提醒
+### Step 11: 交付与安全提醒
 
 - **交付前必须通过内容校验**（Step 8 第 4 步）：用 `verify_tts_content.py` 比对字幕 JSON 与上传文本（逐字一致 + 标签数一致 + 字幕/MP3 时长对账 ≤ 2s）。校验未通过时**不得交付**，先排查文本是否被截断/漏段，必要时用同一份已确认文本重新上传合成
-- 交付 MP3（用 afinfo 确认时长）和字幕 JSON（tar 包内的 `.titles` 文件）
+- 交付 MP3（用 afinfo 确认时长）、**LRC 字幕**（Step 9 产出，默认格式）和字幕 JSON（tar 包内的 `.titles` 文件，留作原始数据）
 - 清理中间产物（tar 包、解压目录），保留源文件与最终产物
 - 提醒用户：API Key 已在对话中明文出现过，建议在平台重新生成
 - 在 `.workbuddy/memory/YYYY-MM-DD.md` 追加工作记录
@@ -155,10 +177,11 @@ API 详细参数、已知坑（查询接口真实路径等）见 references/mini
 
 - `heic_batch_convert.sh` — HEIC 批量转 JPEG 并旋转 180°（Step 1+2 一键执行）
 - `verify_original_text.py` — 原文完整性逐句校验（Step 4 必用）
-- `verify_tts_content.py` — TTS 产物内容校验：字幕 JSON vs 上传文本逐字比对 + 标签计数 + 时长对账（Step 8 第 4 步 / Step 9 交付门禁，必用）
+- `verify_tts_content.py` — TTS 产物内容校验：字幕 JSON vs 上传文本逐字比对 + 标签计数 + 时长对账（Step 8 第 4 步 / Step 11 交付门禁，必用）
 - `tts_create_task.py` — 创建 MiniMax T2A 异步任务
 - `tts_poll_download.py` — 轮询任务状态并下载解压 MP3
-- `add_bgm.sh` — 给朗读 MP3 叠加背景音乐（BGM 循环等长 + 音量压低 + 淡入淡出，Step 9 用）
+- `convert_to_lrc.py` — 字幕 JSON 转 LRC（Step 9 用，默认交付格式；建议传入原文以启用段落边界切分）
+- `add_bgm.sh` — 给朗读 MP3 叠加背景音乐（BGM 循环等长 + 音量压低 + 淡入淡出，Step 10 用）
 
 ### references/
 
